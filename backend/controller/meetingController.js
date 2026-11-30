@@ -2,6 +2,7 @@ import Meeting from "../model/Meeting.js";
 import { notifyUsers } from "../services/pushNotifications.js";
 
 const finalReminderMs = 30 * 60 * 1000;
+const defaultMeetingPageSize = 20;
 
 function parseMeetingDate(value) {
   const date = new Date(value);
@@ -20,12 +21,21 @@ function getMeetingMessage(meeting) {
 export async function listMeetings(req, res) {
   const now = new Date();
   const history = req.query.view === "history";
-  const meetings = await Meeting.find({
+  const filter = {
     createdBy: req.user.id,
     scheduledAt: history ? { $lt: now } : { $gte: now },
-  })
-    .sort({ scheduledAt: history ? -1 : 1 });
-  res.json(meetings);
+  };
+  const requestedPage = Number.parseInt(req.query.page, 10);
+  const pageSize = Math.min(50, Math.max(1, Number.parseInt(req.query.pageSize, 10) || defaultMeetingPageSize));
+  const pageRequested = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const total = await Meeting.countDocuments(filter);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(pageRequested, pages);
+  const meetings = await Meeting.find(filter)
+    .sort({ scheduledAt: history ? -1 : 1 })
+    .skip((page - 1) * pageSize)
+    .limit(pageSize);
+  res.json({ meetings, page, pages, total, pageSize });
 }
 
 export async function createMeeting(req, res) {

@@ -5,6 +5,11 @@ import { syncFieldUser } from "../services/fieldUsers.js";
 import { notifyUsers } from "../services/pushNotifications.js";
 
 const assignmentModes = ["specific", "any", "all"];
+const defaultWorkPageSize = 20;
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function parseDateOnly(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -18,26 +23,84 @@ async function getActiveWorkers() {
 }
 
 export async function listWork(req, res) {
-  const filter =
-    req.user.role === "admin"
-      ? {}
-      : {
+  const clauses = [];
+  if (req.user.role !== "admin") {
+    clauses.push({
           $or: [
             { assignedTo: req.user.id },
             { assignmentMode: "any" },
             { assignmentMode: "all", assignedUsers: req.user.id },
           ],
-        };
-
-  if (["pending", "completed"].includes(req.query.status)) {
-    filter.status = req.query.status;
+    });
   }
 
+  if (["pending", "completed"].includes(req.query.status)) {
+    clauses.push({ status: req.query.status });
+  }
+
+  const assignmentFilter = String(req.query.assignment || "all");
+  if (req.user.role === "admin") {
+    if (assignmentFilter === "any") clauses.push({ assignmentMode: "any" });
+    if (assignmentFilter === "all-workers") clauses.push({ assignmentMode: "all" });
+    if (/^worker:[a-f\d]{24}$/i.test(assignmentFilter)) {
+      const workerId = assignmentFilter.slice("worker:".length);
+      clauses.push({
+        $or: [
+          { assignmentMode: "any" },
+          { assignedTo: workerId },
+          { assignedUsers: workerId },
+        ],
+      });
+    }
+  }
+
+  const search = String(req.query.search || "").trim();
+  if (search) {
+    const regex = new RegExp(escapeRegex(search), "i");
+    const searchConditions = [
+      { scope: regex },
+      { location: regex },
+      { contactPerson: regex },
+    ];
+    const searchDate = parseDateOnly(search);
+    if (searchDate) {
+      searchConditions.push({
+        scheduledDate: {
+          $gte: searchDate,
+          $lt: new Date(searchDate.getTime() + 24 * 60 * 60 * 1000),
+        },
+      });
+    }
+    const matchingWorkers = await User.find({ role: "worker", name: regex }).distinct("_id");
+    if (matchingWorkers.length) {
+      searchConditions.push(
+        { assignedTo: { $in: matchingWorkers } },
+        { assignedUsers: { $in: matchingWorkers } },
+      );
+    }
+    if (search.toLowerCase().includes("any worker")) {
+      searchConditions.push({ assignmentMode: "any" });
+    }
+    if (search.toLowerCase().includes("all workers")) {
+      searchConditions.push({ assignmentMode: "all" });
+    }
+    clauses.push({ $or: searchConditions });
+  }
+
+  const filter = clauses.length ? { $and: clauses } : {};
+  const parsedPage = Number.parseInt(req.query.page, 10);
+  const pageSize = Math.min(50, Math.max(1, Number.parseInt(req.query.pageSize, 10) || defaultWorkPageSize));
+  const requestedPage = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const total = await Work.countDocuments(filter);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, pages);
   const workItems = await Work.find(filter)
     .populate("assignedTo", "name")
     .populate("assignedUsers", "name")
-    .sort({ createdAt: -1 });
-  res.json(workItems);
+    .sort({ createdAt: -1 })
+    .skip((page - 1) * pageSize)
+    .limit(pageSize);
+  res.json({ workItems, page, pages, total, pageSize });
 }
 
 export async function createWork(req, res) {
