@@ -76,16 +76,25 @@ function App() {
         api.get("/notifications", { params: { page: notificationPage } }),
       ]);
 
-      setWorks(workResponse.data.workItems);
-      setWorkPage(workResponse.data.page);
-      setWorkPages(workResponse.data.pages);
-      setWorkTotal(workResponse.data.total);
-      setWorkPageSize(workResponse.data.pageSize);
+      const workData = normalizePageResponse(workResponse.data, "workItems");
+      const notificationData = normalizePageResponse(
+        notificationResponse.data,
+        "notifications",
+      );
 
-      setNotifications(notificationResponse.data.notifications);
-      setNotificationPage(notificationResponse.data.page);
-      setNotificationPages(notificationResponse.data.pages);
-      setUnreadCount(notificationResponse.data.unread);
+      setWorks(workData.items);
+      setWorkPage(workData.page);
+      setWorkPages(workData.pages);
+      setWorkTotal(workData.total);
+      setWorkPageSize(workData.pageSize);
+
+      setNotifications(notificationData.items);
+      setNotificationPage(notificationData.page);
+      setNotificationPages(notificationData.pages);
+      setUnreadCount(
+        notificationData.unread ??
+          notificationData.items.filter((notification) => !notification.readAt).length,
+      );
     } catch (requestError) {
       setError(requestError.response?.data?.message || "Could not load your data.");
     }
@@ -126,10 +135,11 @@ function App() {
 
     api.get("/meetings", { params: { view: meetingView, page: meetingPage } })
       .then((response) => {
-        setMeetings(response.data.meetings);
-        setMeetingPage(response.data.page);
-        setMeetingPages(response.data.pages);
-        setMeetingTotal(response.data.total);
+        const meetingData = normalizePageResponse(response.data, "meetings");
+        setMeetings(meetingData.items);
+        setMeetingPage(meetingData.page);
+        setMeetingPages(meetingData.pages);
+        setMeetingTotal(meetingData.total);
       })
       .catch((requestError) => {
         setError(requestError.response?.data?.message || "Could not load meetings.");
@@ -306,10 +316,11 @@ function App() {
       params: { view: meetingView, page: targetPage },
     });
 
-    setMeetings(response.data.meetings);
-    setMeetingPage(response.data.page);
-    setMeetingPages(response.data.pages);
-    setMeetingTotal(response.data.total);
+    const meetingData = normalizePageResponse(response.data, "meetings");
+    setMeetings(meetingData.items);
+    setMeetingPage(meetingData.page);
+    setMeetingPages(meetingData.pages);
+    setMeetingTotal(meetingData.total);
   }
 
   async function submitForm(event) {
@@ -578,6 +589,28 @@ function hasMatchingPushKey(subscription, serverKey) {
     installedKeyBytes.length === serverKey.length &&
     installedKeyBytes.every((byte, index) => byte === serverKey[index])
   );
+}
+
+function normalizePageResponse(data, collectionName) {
+  if (Array.isArray(data)) {
+    return {
+      items: data,
+      page: 1,
+      pages: 1,
+      total: data.length,
+      pageSize: Math.max(data.length, 1),
+    };
+  }
+
+  const items = Array.isArray(data?.[collectionName]) ? data[collectionName] : [];
+  return {
+    items,
+    page: data?.page || 1,
+    pages: data?.pages || 1,
+    total: data?.total ?? items.length,
+    pageSize: data?.pageSize || Math.max(items.length, 1),
+    unread: data?.unread,
+  };
 }
 
 export default App;
