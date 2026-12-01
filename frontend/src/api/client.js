@@ -1,6 +1,8 @@
 import axios from "axios";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001/api";
+const developmentApiUrl = "http://localhost:3001/api";
+const defaultApiUrl = import.meta.env.DEV ? developmentApiUrl : "/api";
+const API_BASE = import.meta.env.VITE_API_URL || defaultApiUrl;
 
 export const INVOICE_APP_URL =
   import.meta.env.VITE_INVOICE_APP_URL || "http://localhost:5173";

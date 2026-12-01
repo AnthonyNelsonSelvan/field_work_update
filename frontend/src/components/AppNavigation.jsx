@@ -1,3 +1,5 @@
+import BellIcon from "./BellIcon.jsx";
+
 function NavigationButton({ page, currentPage, onNavigate, children }) {
   return (
     <button
@@ -57,7 +59,7 @@ export function MobileNavigation({
         </NavigationButton>
       )}
       <NavigationButton page="alerts" currentPage={page} onNavigate={onNavigate}>
-        ♢<span>Alerts{unread ? ` · ${unread}` : ""}</span>
+        <BellIcon /><span>Alerts{unread ? ` · ${unread}` : ""}</span>
       </NavigationButton>
     </nav>
   );

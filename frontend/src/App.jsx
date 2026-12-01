@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, INVOICE_APP_URL } from "./api/client.js";
+import { getApiErrorMessage } from "./api/errors.js";
 import AppHeader from "./components/AppHeader.jsx";
 import {
   DesktopNavigation,
@@ -96,7 +97,7 @@ function App() {
           notificationData.items.filter((notification) => !notification.readAt).length,
       );
     } catch (requestError) {
-      setError(requestError.response?.data?.message || "Could not load your data.");
+      setError(getApiErrorMessage(requestError, "Could not load your data."));
     }
   }, [user, status, workPage, searchTerm, assignmentFilter, notificationPage]);
 
@@ -195,10 +196,10 @@ function App() {
       setUser(response.data.user);
       setLoginPassword("");
     } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ||
-          "Could not sign in. Check your username and password.",
-      );
+      setError(getApiErrorMessage(
+        requestError,
+        "Could not sign in. Check your username and password.",
+      ));
     } finally {
       setLoginBusy(false);
     }
@@ -229,19 +230,23 @@ function App() {
       return;
     }
 
-    const permission = await Notification.requestPermission();
-    if (permission !== "granted") {
-      setError("Allow notifications in your browser settings to receive work updates.");
-      return;
-    }
-
+    let currentStep = "requesting browser notification permission";
     try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setError("Allow notifications in your browser settings to receive work updates.");
+        return;
+      }
+
+      currentStep = "loading the server push key";
       const keyResponse = await api.get("/push/vapid-public-key");
+      currentStep = "registering the service worker";
       const registration = await navigator.serviceWorker.ready;
       const serverKey = toApplicationServerKey(keyResponse.data.publicKey);
       let subscription = await registration.pushManager.getSubscription();
 
       if (subscription && !hasMatchingPushKey(subscription, serverKey)) {
+        currentStep = "refreshing the device subscription";
         const oldEndpoint = subscription.endpoint;
         await subscription.unsubscribe();
         await api.delete("/push/subscriptions", { data: { endpoint: oldEndpoint } });
@@ -249,19 +254,33 @@ function App() {
       }
 
       if (!subscription) {
+        currentStep = "creating the browser push subscription";
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: serverKey,
         });
       }
 
+      currentStep = "saving the device subscription";
       await api.post("/push/subscriptions", subscription.toJSON());
       setPushEnabled(true);
 
+      currentStep = "sending a test notification";
       const testResponse = await api.post("/push/test");
       setNotice(testResponse.data.message);
     } catch (requestError) {
-      setError(requestError.response?.data?.message || "Could not enable push notifications.");
+      console.error("Push notification setup failed during " + currentStep, requestError);
+
+      const serverMessage = requestError.response?.data?.message;
+      if (serverMessage) {
+        setError(serverMessage);
+      } else if (requestError.isAxiosError || requestError.code === "ERR_NETWORK") {
+        setError("Could not contact the Field Desk API while " + currentStep + ". Check the API URL and Nginx proxy.");
+      } else if (requestError.name === "NotAllowedError") {
+        setError("The browser blocked push notifications. Check this site's notification permission and your PC notification settings.");
+      } else {
+        setError(requestError.message || "Could not enable push notifications.");
+      }
     }
   }
 

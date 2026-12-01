@@ -1,3 +1,5 @@
+import BellIcon from "./BellIcon.jsx";
+
 export default function AppHeader({
   user,
   isAdmin,
@@ -26,7 +28,10 @@ export default function AppHeader({
           title={pushEnabled ? "Send a push test notification" : "Enable notifications and send a test"}
           aria-label={pushEnabled ? "Send a push test notification" : "Enable notifications and send a test"}
         >
-          {pushEnabled ? "♧✓" : "♧"}
+          <span className="bell-control">
+            <BellIcon />
+            <i>{pushEnabled ? "✓" : "+"}</i>
+          </span>
         </button>
 
         {installPrompt && (
@@ -41,7 +46,7 @@ export default function AppHeader({
           title="Notifications"
           aria-label={`Notifications${unread ? `, ${unread} unread` : ""}`}
         >
-          ♢{unread > 0 && <i>{unread}</i>}
+          <BellIcon />{unread > 0 && <i>{unread}</i>}
         </button>
 
         <button className="text-btn" onClick={onLogout}>
