@@ -3,6 +3,7 @@ import argon2 from "argon2";
 import jwt from "jsonwebtoken";
 import InvoiceEmployee from "../model/InvoiceEmployee.js";
 import User from "../model/WorkerUser.js";
+import PushSubscription from "../model/PushSubscription.js";
 import { config } from "../config.js";
 import { getFieldDeskRole, normalizeInvoiceRole, syncFieldUser } from "../services/fieldUsers.js";
 
@@ -78,7 +79,23 @@ export async function login(req, res) {
   });
 }
 
-export function logout(req, res) {
+export async function logout(req, res) {
+  const endpoint = String(req.body?.pushEndpoint || "");
+  if (endpoint.startsWith("https://")) {
+    try {
+      const result = await PushSubscription.deleteOne({ user: req.user.id, endpoint });
+      console.info("Push subscription detached during logout", {
+        userId: req.user.id,
+        removed: result.deletedCount === 1,
+      });
+    } catch (error) {
+      console.error("Push subscription logout cleanup failed", {
+        userId: req.user.id,
+        errorName: error.name || "Error",
+      });
+    }
+  }
+
   const cookieOptions = { ...config.cookieOptions, maxAge: undefined };
   res.clearCookie("token", cookieOptions);
   res.clearCookie("csrfToken", { ...cookieOptions, httpOnly: false });

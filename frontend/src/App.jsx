@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, INVOICE_APP_URL } from "./api/client.js";
 import { getApiErrorMessage } from "./api/errors.js";
 import AppHeader from "./components/AppHeader.jsx";
@@ -15,7 +15,7 @@ import ServiceReportsPage from "./components/ServiceReportsPage.jsx";
 import TeamPage from "./components/TeamPage.jsx";
 import WorkPage from "./components/WorkPage.jsx";
 import { getIndiaDateTimeParts, indiaDateTimeToIso, today } from "./utils/dateTime.js";
-import { toApplicationServerKey } from "./utils/pushNotifications.js";
+import { syncCurrentDeviceSubscription } from "./services/pushSubscriptions.js";
 
 const defaultForm = () => ({ completedAt: today() });
 
@@ -57,6 +57,8 @@ function App() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
+  const pushSyncPromise = useRef(Promise.resolve(null));
+  const pushSyncAbortController = useRef(null);
 
   const isAdmin = user?.role === "admin";
   const isSuperAdmin = user?.invoiceRole === "superAdmin";
@@ -151,15 +153,40 @@ function App() {
     if (!user || !("serviceWorker" in navigator)) return undefined;
 
     let isActive = true;
-    navigator.serviceWorker.ready
-      .then((registration) => registration.pushManager.getSubscription())
-      .then((subscription) => {
-        if (isActive) setPushEnabled(Boolean(subscription));
-      })
-      .catch(() => {});
+    const abortController = new AbortController();
+    pushSyncAbortController.current = abortController;
+    const syncPromise = (async () => {
+      if (!("Notification" in window) || Notification.permission !== "granted") {
+        setPushEnabled(false);
+        return null;
+      }
+
+      try {
+        return await syncCurrentDeviceSubscription({
+          createIfMissing: true,
+          signal: abortController.signal,
+        });
+      } catch (syncError) {
+        if (abortController.signal.aborted) return null;
+        console.error("Could not associate this device's push subscription", {
+          errorName: syncError.name || "Error",
+          statusCode: syncError.response?.status || null,
+        });
+        if (isActive) {
+          setPushEnabled(false);
+          setError("This device's push subscription could not be linked to your account. Tap the bell to retry.");
+        }
+        return null;
+      }
+    })();
+    pushSyncPromise.current = syncPromise;
+    syncPromise.then((subscription) => {
+      if (isActive) setPushEnabled(Boolean(subscription));
+    });
 
     return () => {
       isActive = false;
+      abortController.abort();
     };
   }, [user]);
 
@@ -206,8 +233,35 @@ function App() {
   }
 
   async function logout() {
-    await api.post("/auth/logout");
-    setUser(null);
+    let subscription = null;
+
+    try {
+      pushSyncAbortController.current?.abort();
+      await pushSyncPromise.current;
+      const registration = await navigator.serviceWorker?.ready;
+      subscription = await registration?.pushManager.getSubscription();
+    } catch (subscriptionError) {
+      console.warn("Could not inspect this device's push subscription during logout", {
+        errorName: subscriptionError.name || "Error",
+      });
+    }
+
+    try {
+      await api.post("/auth/logout", { pushEndpoint: subscription?.endpoint || "" });
+    } catch (logoutError) {
+      setError(getApiErrorMessage(logoutError, "Could not complete server logout."));
+    } finally {
+      try {
+        await subscription?.unsubscribe();
+      } catch (unsubscribeError) {
+        console.warn("Could not unsubscribe this device from push", {
+          errorName: unsubscribeError.name || "Error",
+        });
+      }
+
+      setPushEnabled(false);
+      setUser(null);
+    }
   }
 
   async function installApp() {
@@ -238,44 +292,35 @@ function App() {
         return;
       }
 
-      currentStep = "loading the server push key";
-      const keyResponse = await api.get("/push/vapid-public-key");
-      currentStep = "registering the service worker";
-      const registration = await navigator.serviceWorker.ready;
-      const serverKey = toApplicationServerKey(keyResponse.data.publicKey);
-      let subscription = await registration.pushManager.getSubscription();
-
-      if (subscription && !hasMatchingPushKey(subscription, serverKey)) {
-        currentStep = "refreshing the device subscription";
-        const oldEndpoint = subscription.endpoint;
-        await subscription.unsubscribe();
-        await api.delete("/push/subscriptions", { data: { endpoint: oldEndpoint } });
-        subscription = null;
-      }
-
-      if (!subscription) {
-        currentStep = "creating the browser push subscription";
-        subscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: serverKey,
-        });
-      }
-
-      currentStep = "saving the device subscription";
-      await api.post("/push/subscriptions", subscription.toJSON());
+      currentStep = "registering this device with Field Desk";
+      const subscription = await syncCurrentDeviceSubscription({ createIfMissing: true });
+      if (!subscription) throw new Error("This browser could not create a push subscription.");
       setPushEnabled(true);
 
       currentStep = "sending a test notification";
       const testResponse = await api.post("/push/test");
       setNotice(testResponse.data.message);
     } catch (requestError) {
-      console.error("Push notification setup failed during " + currentStep, requestError);
+      console.error("Push notification setup failed", {
+        step: currentStep,
+        errorName: requestError.name || "Error",
+        code: requestError.code || null,
+        statusCode: requestError.response?.status || null,
+      });
 
       const serverMessage = requestError.response?.data?.message;
       if (serverMessage) {
         setError(serverMessage);
-      } else if (requestError.isAxiosError || requestError.code === "ERR_NETWORK") {
+      } else if (requestError.isAxiosError && !requestError.response) {
         setError("Could not contact the Field Desk API while " + currentStep + ". Check the API URL and Nginx proxy.");
+      } else if (requestError.response) {
+        setError(
+          "The Field Desk API returned HTTP " +
+            requestError.response.status +
+            " while " +
+            currentStep +
+            ".",
+        );
       } else if (requestError.name === "NotAllowedError") {
         setError("The browser blocked push notifications. Check this site's notification permission and your PC notification settings.");
       } else {
@@ -597,17 +642,6 @@ function getInitialPage() {
   return new URLSearchParams(window.location.search).get("page") === "alerts"
     ? "alerts"
     : "work";
-}
-
-function hasMatchingPushKey(subscription, serverKey) {
-  const installedKey = subscription.options?.applicationServerKey;
-  if (!installedKey) return true;
-
-  const installedKeyBytes = new Uint8Array(installedKey);
-  return (
-    installedKeyBytes.length === serverKey.length &&
-    installedKeyBytes.every((byte, index) => byte === serverKey[index])
-  );
 }
 
 function normalizePageResponse(data, collectionName) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import PushSubscription from "../model/PushSubscription.js";
 import { config } from "../config.js";
 import { sendPushToUser } from "../services/pushNotifications.js";
@@ -22,6 +23,9 @@ export async function saveSubscription(req, res) {
     return res.status(400).json({ message: "Invalid push subscription." });
   }
 
+  const previous = await PushSubscription.findOne({ endpoint: subscription.endpoint })
+    .select("user")
+    .lean();
   await PushSubscription.findOneAndUpdate(
     { endpoint: subscription.endpoint },
     {
@@ -35,13 +39,26 @@ export async function saveSubscription(req, res) {
     },
     { upsert: true, new: true, runValidators: true },
   );
+  const deviceRef = createHash("sha256")
+    .update(subscription.endpoint)
+    .digest("hex")
+    .slice(0, 12);
+  console.info("Push subscription associated with user", {
+    userId: req.user.id,
+    deviceRef,
+    reassociated: Boolean(previous && String(previous.user) !== req.user.id),
+  });
   res.status(201).json({ ok: true });
 }
 
 export async function removeSubscription(req, res) {
-  await PushSubscription.deleteOne({
+  const result = await PushSubscription.deleteOne({
     user: req.user.id,
     endpoint: req.body?.endpoint,
+  });
+  console.info("Push subscription removed", {
+    userId: req.user.id,
+    removed: result.deletedCount === 1,
   });
   res.json({ ok: true });
 }

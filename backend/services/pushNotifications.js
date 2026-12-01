@@ -46,12 +46,24 @@ export async function sendPushToUser(userId, data) {
     .map((result) => {
       const error = result.reason;
       const status = error?.statusCode;
-      console.error("Web push delivery failed", status || error?.message);
+      console.error("Web push delivery failed", {
+        userId: String(userId),
+        statusCode: status || null,
+        errorName: error?.name || "Error",
+        expired: [404, 410].includes(status),
+      });
       return status ? `Push service returned HTTP ${status}.` : "Push delivery failed; check backend logs.";
     });
+  const sentCount = results.filter((result) => result.status === "fulfilled").length;
+  console.info("Web push delivery summary", {
+    userId: String(userId),
+    subscriptionCount: subscriptions.length,
+    acceptedCount: sentCount,
+    failedCount: failures.length,
+  });
   return {
     subscriptionCount: subscriptions.length,
-    sentCount: results.filter((result) => result.status === "fulfilled").length,
+    sentCount,
     failures,
   };
 }

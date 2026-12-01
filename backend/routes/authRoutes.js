@@ -5,7 +5,7 @@ import { getCurrentUser, login, logout } from "../controller/authController.js";
 
 const router = Router();
 router.post("/login", asyncHandler(login));
-router.post("/logout", asyncHandler(logout));
+router.post("/logout", authenticate, asyncHandler(logout));
 router.get("/me", authenticate, asyncHandler(getCurrentUser));
 
 export default router;
